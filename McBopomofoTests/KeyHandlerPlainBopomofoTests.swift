@@ -31,6 +31,7 @@ class KeyHandlerPlainBopomofoTests: XCTestCase {
     var handler = KeyHandler()
 
     override func setUpWithError() throws {
+        Preferences.smartChineseEnglishEnabled = false  // SmartZhuyin：原版測試沿用原本行為
         LanguageModelManager.loadDataModels()
         handler = KeyHandler()
         handler.inputMode = .plainBopomofo

@@ -78,6 +78,9 @@ extern InputMode InputModePlainBopomofo;
                          associatedPhraseValue:(NSString *)phraseValue;
 - (void)clear;
 
+/// SmartZhuyin：單按 Shift 時把尚未完成的注音改成英文；有動作回傳 YES
+- (BOOL)smartToggleWithStateCallback:(void (^)(InputState *))stateCallback;
+
 - (void)handleForceCommitWithStateCallback:(void (^)(InputState *))stateCallback
     NS_SWIFT_NAME(handleForceCommit(stateCallback:));
 

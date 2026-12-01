@@ -227,6 +227,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NonModalAlertWindowControlle
 
     @objc(checkForUpdateForced:)
     func checkForUpdate(forced: Bool) {
+        // 智慧注音：停用原版小麥注音的線上更新檢查（它會提示下載正版小麥，覆蓋掉自動判斷功能）。
+        // 更新請用「應用程式／智慧注音」工具。
+        if true { return }
         if checkTask != nil {
             // busy
             return

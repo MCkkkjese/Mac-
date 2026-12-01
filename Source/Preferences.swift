@@ -80,6 +80,7 @@ let kBeepUponInputErrorKey = "BeepUponInputError"
 
 private let kEnableUserPhrasesInPlainBopomofo = "EnableUserPhrasesInPlainBopomofo"
 private let kAllowChangingPriorTone = "AllowChangingPriorTone"
+private let kSmartChineseEnglishEnabled = "SmartChineseEnglishEnabled"
 
 private let kBopomofoFontAnnotationSupportEnabled = "BopomofoFontAnnotationSupportEnabled"
 private let kShowBopomofoFontAnnotationSupportItemInInputMenu =
@@ -531,7 +532,7 @@ extension Preferences {
         let paths = NSSearchPathForDirectoriesInDomains(
             .applicationSupportDirectory, .userDomainMask, true)
         let appSupportPath = paths.first!
-        return (appSupportPath as NSString).appendingPathComponent("McBopomofo")
+        return (appSupportPath as NSString).appendingPathComponent("SmartZhuyin")
     }
 }
 
@@ -614,6 +615,12 @@ extension Preferences {
 extension Preferences {
     @UserDefault(key: kAllowChangingPriorTone, defaultValue: false)
     @objc static var allowChangingPriorTone: Bool
+}
+
+extension Preferences {
+    // SmartZhuyin：自動判斷中英文（預設開啟）
+    @UserDefault(key: kSmartChineseEnglishEnabled, defaultValue: true)
+    @objc static var smartChineseEnglishEnabled: Bool
 }
 
 extension Preferences {

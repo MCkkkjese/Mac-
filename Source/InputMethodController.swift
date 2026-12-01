@@ -57,6 +57,7 @@ extension CandidateController {
 @MainActor
 @objc(McBopomofoInputMethodController)
 class McBopomofoInputMethodController: IMKInputController {
+    private var smartShiftTapPending = false
 
     private static let tooltipController = TooltipController()
 
@@ -188,6 +189,9 @@ class McBopomofoInputMethodController: IMKInputController {
         keyHandler.clear()
         keyHandler.syncWithPreferences()
 
+        // 智慧注音：檢查內建注音學到的新詞、iPhone 文字替代有沒有更新（背景執行，沒變就略過）
+        SmartSync.syncIfNeeded()
+
         (NSApp.delegate as? AppDelegate)?.checkForUpdate()
     }
 
@@ -233,6 +237,26 @@ class McBopomofoInputMethodController: IMKInputController {
         guard let event = maybeEvent else {
             commitComposition(client)
             return false
+        }
+
+        // SmartZhuyin：偵測「單按一下 Shift」（按下又放開，中間沒按其他鍵）
+        if event.type == .keyDown {
+            smartShiftTapPending = false
+        }
+        if event.type == .flagsChanged {
+            let isShiftKey = event.keyCode == UInt16(kVK_Shift) || event.keyCode == UInt16(kVK_RightShift)
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+            if isShiftKey && flags == .shift {
+                smartShiftTapPending = true
+            } else if isShiftKey && flags.isEmpty && smartShiftTapPending {
+                smartShiftTapPending = false
+                if !(state is InputState.Empty),
+                   keyHandler.smartToggle(stateCallback: { newState in self.handle(state: newState, client: client) }) {
+                    return true
+                }
+            } else {
+                smartShiftTapPending = false
+            }
         }
 
         if event.type == .flagsChanged {

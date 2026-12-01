@@ -29,6 +29,7 @@
 #import "UTF8Helper.h"
 #import "UserOverrideModel.h"
 #import "reading_grid.h"
+#import "Smart/SmartDetector.h"
 
 #import <algorithm>
 #import <optional>
@@ -45,8 +46,8 @@
 @import RomanNumbers;
 @import BopomofoBraille;
 
-InputMode InputModeBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Bopomofo";
-InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.PlainBopomofo";
+InputMode InputModeBopomofo = @"org.smartzhuyin.inputmethod.SmartZhuyin.Bopomofo";
+InputMode InputModePlainBopomofo = @"org.smartzhuyin.inputmethod.SmartZhuyin.PlainBopomofo";
 
 @implementation KeyHandler {
     std::shared_ptr<Formosa::Gramambular2::LanguageModel> _emptySharedPtr;
@@ -64,6 +65,13 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
     Formosa::Gramambular2::ReadingGrid::WalkResult _latestWalk;
 
     NSString *_inputMode;
+
+    // SmartZhuyin：目前尚未打完的注音鍵（依輸入順序，不含聲調）
+    std::string _smartRun;
+    // SmartZhuyin：英文模式下正在輸入的英文字；非空代表目前在英文模式
+    NSMutableString *_smartEnglish;
+    // SmartZhuyin：上一段送出的是英文
+    BOOL _smartLastWasEnglish;
 }
 
 @synthesize delegate = _delegate;
@@ -135,6 +143,12 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
         _grid->setReadingSeparator("-");
 
         _inputMode = InputModeBopomofo;
+        _smartEnglish = [NSMutableString string];
+        // 英文字典在背景載入（約 23 萬字），不影響輸入法啟動速度
+        NSString *learned = [SmartSync.dataFolderPath stringByAppendingPathComponent:@"english-words.txt"];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            SmartZhuyin::EnglishLexicon::Shared().LoadIfNeeded(learned.UTF8String);
+        });
     }
     return self;
 }
@@ -297,6 +311,8 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
 
 - (void)clear
 {
+    _smartRun.clear();
+    [_smartEnglish setString:@""];
     _bpmfReadingBuffer->clear();
     _grid->clear();
     _latestWalk = Formosa::Gramambular2::ReadingGrid::WalkResult {};
@@ -304,6 +320,14 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
 
 - (void)handleForceCommitWithStateCallback:(void (^)(InputState *))stateCallback
 {
+    if (_smartEnglish.length) {
+        NSString *text = [_smartEnglish copy];
+        [self clear];
+        _smartLastWasEnglish = YES;
+        stateCallback([[InputStateCommitting alloc] initWithPoppedText:text]);
+        return;
+    }
+
     if (_bpmfReadingBuffer->isEmpty() && _grid->length() == 0) {
         // No-op if both are empty.
         return;
@@ -376,6 +400,26 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
     BOOL isFunctionKey = (input.isCommandHold || input.isOptionHold || input.isNumericPad) || input.isControlHotKey;
     if (![state isKindOfClass:[InputStateNotEmpty class]] && ![state isKindOfClass:[InputStateAssociatedPhrasesPlain class]] && !([state isKindOfClass:[InputStateAssociatedPhrases class]] && [(InputStateAssociatedPhrases *)state autoTriggered]) && isFunctionKey) {
         return NO;
+    }
+
+    // MARK: SmartZhuyin English mode
+    if (_smartEnglish.length) {
+        return [self _smartHandleEnglishInput:input stateCallback:stateCallback];
+    }
+    if (input.isCapsLockOn) {
+        _smartRun.clear();
+    } else if (_bpmfReadingBuffer->isEmpty()) {
+        _smartRun.clear();
+    }
+
+    // 大寫字母 → 直接進英文模式（例如 Hello）
+    if ([self _smartActive] && !input.isCapsLockOn && !(input.isControlHold || input.isCommandHold || input.isOptionHold) &&
+        charCode >= 'A' && charCode <= 'Z' && !Preferences.switchInputSourceUponShiftLetterKeyComboEnabled &&
+        ([state isKindOfClass:[InputStateEmpty class]] || [state isKindOfClass:[InputStateEmptyIgnoringPreviousState class]] ||
+         [state isKindOfClass:[InputStateInputting class]])) {
+        NSString *prefix = SmartZhuyin::IsLowerLetterRun(_smartRun) ? @(_smartRun.c_str()) : @"";
+        [self _smartEnterEnglishWithText:[prefix stringByAppendingString:input.inputText] stateCallback:stateCallback];
+        return YES;
     }
 
     // Caps Lock processing : if Caps Lock is on, temporarily disable bopomofo.
@@ -468,9 +512,19 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
 
     // see if it's valid BPMF reading
     bool isValidKey = _bpmfReadingBuffer->isValidKey((char)charCode);
+    if (!skipBpmfHandling && isValidKey && [self _smartActive] &&
+        SmartZhuyin::JudgeOnKey(_bpmfReadingBuffer->keyboardLayout(), _smartRun, (char)charCode) == SmartZhuyin::Verdict::kEnglish) {
+        std::string text = _smartRun + (char)charCode;
+        [self _smartEnterEnglishWithText:@(text.c_str()) stateCallback:stateCallback];
+        return YES;
+    }
     if (!skipBpmfHandling && isValidKey) {
         _bpmfReadingBuffer->combineKey((char)charCode);
         keyConsumedByReading = YES;
+        // 聲調鍵不記進 _smartRun；組字成功後才清掉，讓後面的判斷還看得到這串字母
+        if (!_bpmfReadingBuffer->hasToneMarker()) {
+            _smartRun += (char)charCode;
+        }
 
         // if we have a tone marker, we have to insert the reading to the
         // builder in other words, if we don't have a tone marker, we just
@@ -518,6 +572,23 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
         // combine the reading
         std::string reading = _bpmfReadingBuffer->syllable().composedString();
 
+        // SmartZhuyin：打了字母又按聲調鍵，但這個讀音不存在（例如 go3）→ 應該是英文
+        if (charCode != 32 && charCode != 13 && [self _smartActive] && SmartZhuyin::IsLowerLetterRun(_smartRun) &&
+            !_languageModel->hasUnigrams(reading)) {
+            std::string text = _smartRun + (char)charCode;
+            [self _smartEnterEnglishWithText:@(text.c_str()) stateCallback:stateCallback];
+            return YES;
+        }
+
+        // SmartZhuyin：空白鍵或 Enter 結尾時，判斷這串鍵是不是英文字（例如 go、do、a）
+        if ((charCode == 32 || charCode == 13) && [self _smartActive] &&
+            (([SmartSync replacementForShortcut:@(_smartRun.c_str())] != nil && SmartZhuyin::IsLowerLetterRun(_smartRun)) ||
+             SmartZhuyin::JudgeOnSpace(_smartRun, _languageModel->hasUnigrams(reading), _smartLastWasEnglish) == SmartZhuyin::Verdict::kEnglish)) {
+            std::string text = _smartRun;
+            [self _smartEnterEnglishWithText:@(text.c_str()) stateCallback:stateCallback];
+            return [self _smartHandleEnglishInput:input stateCallback:stateCallback];
+        }
+
         // see if we have a unigram for this
         if (!_languageModel->hasUnigrams(reading)) {
             errorCallback();
@@ -538,6 +609,8 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
 
         _grid->insertReading(reading);
         [self _walk];
+        _smartRun.clear();
+        _smartLastWasEnglish = NO;
 
         // get user override model suggestion
         if (_inputMode != InputModePlainBopomofo) {
@@ -675,6 +748,9 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
 
     // MARK: Backspace
     if (charCode == 8) {
+        if (!_smartRun.empty()) {
+            _smartRun.pop_back();
+        }
         return [self _handleBackspaceWithState:state stateCallback:stateCallback errorCallback:errorCallback];
     }
 
@@ -721,6 +797,16 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
         if (Preferences.shiftEnterEnabled && _inputMode == InputModeBopomofo && input.isShiftHold &&
             [state isKindOfClass:[InputStateInputting class]]) {
             return [self handleAssociatedPhraseWithState:(InputStateInputting *)state useVerticalMode:input.useVerticalMode stateCallback:stateCallback errorCallback:errorCallback autoTriggered:NO maxCandidateCount:0];
+        }
+        // 文字替代（中文捷徑）：整段組字剛好是捷徑時，按 Enter 送出替代文字
+        if (Preferences.smartChineseEnglishEnabled && [state isKindOfClass:[InputStateInputting class]] && _bpmfReadingBuffer->isEmpty()) {
+            NSString *replacement = [SmartSync replacementForShortcut:((InputStateInputting *)state).composingBuffer];
+            if (replacement) {
+                [self clear];
+                stateCallback([[InputStateCommitting alloc] initWithPoppedText:replacement]);
+                stateCallback([[InputStateEmpty alloc] init]);
+                return YES;
+            }
         }
         return [self _handleEnterWithState:state stateCallback:stateCallback errorCallback:errorCallback];
     }
@@ -829,6 +915,167 @@ InputMode InputModePlainBopomofo = @"org.openvanilla.inputmethod.McBopomofo.Plai
     }
 
     return NO;
+}
+
+// MARK: - SmartZhuyin
+
+- (BOOL)_smartActive
+{
+    return Preferences.smartChineseEnglishEnabled && [_inputMode isEqualToString:InputModeBopomofo] &&
+        _grid->cursor() == _grid->length();
+}
+
+- (void)_smartShowEnglishWithStateCallback:(void (^)(InputState *))stateCallback
+{
+    InputStateInputting *inputting = [[InputStateInputting alloc] initWithComposingBuffer:[_smartEnglish copy] cursorIndex:_smartEnglish.length];
+    stateCallback(inputting);
+}
+
+/// 先把已組好的中文送出，再把 text 放進英文緩衝區。
+- (void)_smartEnterEnglishWithText:(NSString *)text stateCallback:(void (^)(InputState *))stateCallback
+{
+    _bpmfReadingBuffer->clear();
+    if (_grid->length()) {
+        InputStateInputting *inputting = (InputStateInputting *)[self buildInputtingState];
+        NSString *chinese = inputting.composingBuffer;
+        [self clear];
+        if (chinese.length) {
+            stateCallback([[InputStateCommitting alloc] initWithPoppedText:chinese]);
+        }
+    } else {
+        [self clear];
+    }
+    [_smartEnglish setString:text];
+    [self _smartShowEnglishWithStateCallback:stateCallback];
+}
+
+- (void)_smartCommitEnglish:(NSString *)suffix stateCallback:(void (^)(InputState *))stateCallback
+{
+    // 文字替代：英文字剛好是捷徑（例如 addr）就換成設定的文字
+    NSString *replacement = [SmartSync replacementForShortcut:_smartEnglish];
+    NSString *text = [(replacement != nil ? replacement : _smartEnglish) stringByAppendingString:suffix];
+    if (replacement == nil && NSClassFromString(@"XCTestCase") == nil) {
+        // 記住使用者打過的英文字（跑自動測試時不記，避免寫進真實資料夾）（去掉前後標點），之後切分英文/注音時會優先保留它
+        NSString *word = [_smartEnglish stringByTrimmingCharactersInSet:[[NSCharacterSet letterCharacterSet] invertedSet]];
+        SmartZhuyin::EnglishLexicon::Shared().Learn(word.UTF8String);
+    }
+    [self clear];
+    _smartLastWasEnglish = YES;
+    stateCallback([[InputStateCommitting alloc] initWithPoppedText:text]);
+    stateCallback([[InputStateEmpty alloc] init]);
+}
+
+/// 「keys + 聲調鍵」組成的讀音在詞庫中的最高分；不存在回傳 -1e9
+- (double)_smartScoreForKeys:(const std::string &)keys tone:(char)tone reading:(std::string *)outReading
+{
+    Formosa::Mandarin::BopomofoReadingBuffer tmp(_bpmfReadingBuffer->keyboardLayout());
+    for (char k : keys) {
+        tmp.combineKey(k);
+    }
+    tmp.combineKey(tone);
+    std::string reading = tmp.syllable().composedString();
+    if (outReading) {
+        *outReading = reading;
+    }
+    double best = -1e9;
+    for (const auto &u : _languageModel->getUnigrams(reading)) {
+        best = std::max(best, u.score());
+    }
+    return best;
+}
+
+- (BOOL)_smartTrySplitEnglishWithToneKey:(char)tone stateCallback:(void (^)(InputState *))stateCallback
+{
+    if (!Preferences.smartChineseEnglishEnabled) {
+        return NO;
+    }
+    std::string english = _smartEnglish.UTF8String;
+    size_t k = SmartZhuyin::ChooseZhuyinSuffix(
+        _bpmfReadingBuffer->keyboardLayout(), english,
+        [&](const std::string &keys) { return [self _smartScoreForKeys:keys tone:tone reading:nullptr]; },
+        [](const std::string &prefix) { return SmartZhuyin::EnglishLexicon::Shared().Contains(prefix); });
+    if (k == 0) {
+        return NO;
+    }
+    std::string suffix = english.substr(english.size() - k);
+    std::string reading;
+    [self _smartScoreForKeys:suffix tone:tone reading:&reading];
+
+    // 前段英文送出（不加空白，例如「我用iphone」），後段變成注音繼續組字
+    [_smartEnglish setString:@(english.substr(0, english.size() - k).c_str())];
+    [self _smartCommitEnglish:@"" stateCallback:stateCallback];
+    _grid->insertReading(reading);
+    [self _walk];
+    _smartLastWasEnglish = NO;
+    stateCallback([self buildInputtingState]);
+    return YES;
+}
+
+- (BOOL)_smartHandleEnglishInput:(KeyHandlerInput *)input stateCallback:(void (^)(InputState *))stateCallback
+{
+    UniChar charCode = input.charCode;
+    BOOL modified = input.isControlHold || input.isCommandHold || input.isOptionHold;
+
+    if (charCode == 8 && !modified) {
+        [_smartEnglish deleteCharactersInRange:NSMakeRange(_smartEnglish.length - 1, 1)];
+        if (!_smartEnglish.length) {
+            [self clear];
+            stateCallback([[InputStateEmptyIgnoringPreviousState alloc] init]);
+            return YES;
+        }
+        // 刪到剩下的又能拼成注音（多半是打錯字），就自動回到注音
+        std::string rest = _smartEnglish.UTF8String;
+        if (SmartZhuyin::IsLowerLetterRun(rest) &&
+            SmartZhuyin::IsValidSyllablePrefix(_bpmfReadingBuffer->keyboardLayout(), rest)) {
+            [self clear];
+            for (char k : rest) {
+                _bpmfReadingBuffer->combineKey(k);
+            }
+            _smartRun = rest;
+            stateCallback([self buildInputtingState]);
+            return YES;
+        }
+        [self _smartShowEnglishWithStateCallback:stateCallback];
+        return YES;
+    }
+    if (charCode == 27) {
+        [self clear];
+        stateCallback([[InputStateEmptyIgnoringPreviousState alloc] init]);
+        return YES;
+    }
+    if (charCode == 13) {
+        [self _smartCommitEnglish:@"" stateCallback:stateCallback];
+        return YES;
+    }
+    if (charCode == 32 && !modified) {
+        [self _smartCommitEnglish:@" " stateCallback:stateCallback];
+        return YES;
+    }
+    // 英文後面直接打注音（例如 iphoneji3）：按到聲調鍵時，看尾巴能不能切成注音
+    if (!modified && charCode < 0x80 && SmartZhuyin::IsToneKey(_bpmfReadingBuffer->keyboardLayout(), (char)charCode) &&
+        [self _smartTrySplitEnglishWithToneKey:(char)charCode stateCallback:stateCallback]) {
+        return YES;
+    }
+    if (!modified && charCode < 0x80 && isprint(charCode) && input.inputText.length) {
+        [_smartEnglish appendString:input.inputText];
+        [self _smartShowEnglishWithStateCallback:stateCallback];
+        return YES;
+    }
+    // 方向鍵、Tab、Cmd 組合鍵等：先送出英文，再讓 App 自己處理這個鍵
+    [self _smartCommitEnglish:@"" stateCallback:stateCallback];
+    return NO;
+}
+
+- (BOOL)smartToggleWithStateCallback:(void (^)(InputState *))stateCallback
+{
+    // 單按 Shift：把還沒打完的注音鍵改成英文（例如 up 被判成「因」之前）
+    if (!Preferences.smartChineseEnglishEnabled || _smartEnglish.length || _smartRun.empty() ||
+        _grid->cursor() != _grid->length()) {
+        return NO;
+    }
+    std::string text = _smartRun;
+    [self _smartEnterEnglishWithText:@(text.c_str()) stateCallback:stateCallback];
+    return YES;
 }
 
 - (BOOL)_handleTabState:(InputState *)state shiftIsHold:(BOOL)shiftIsHold stateCallback:(void (^)(InputState *))stateCallback errorCallback:(void (^)(void))errorCallback

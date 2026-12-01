@@ -28,6 +28,17 @@ import XCTest
 
 @MainActor
 final class KeyHandlerCandidatePreferenceTests: XCTestCase {
+    private var savedSmart = true
+    override func setUp() {
+        super.setUp()
+        savedSmart = Preferences.smartChineseEnglishEnabled
+        Preferences.smartChineseEnglishEnabled = false  // SmartZhuyin：原版測試沿用原本行為
+    }
+    override func tearDown() {
+        Preferences.smartChineseEnglishEnabled = savedSmart
+        super.tearDown()
+    }
+
     func testCandidateControllerRuntimeClassAndArrowDirections() throws {
         XCTAssertTrue(
             NSClassFromString("CKCandidateController") === CandidateKit.CandidateController.self)

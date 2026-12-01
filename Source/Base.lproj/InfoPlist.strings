@@ -1,5 +1,5 @@
-CFBundleName = "McBopomofo";
-CFBundleDisplayName = "McBopomofo";
+CFBundleName = "SmartZhuyin";
+CFBundleDisplayName = "SmartZhuyin";
 NSHumanReadableCopyright = "Copyright © 2011-2026 Mengjuei Hsieh et al.\nAll Rights Reserved.";
-"org.openvanilla.inputmethod.McBopomofo.Bopomofo" = "Bopomofo";
-"org.openvanilla.inputmethod.McBopomofo.PlainBopomofo" = "Plain Bopomofo";
+"org.smartzhuyin.inputmethod.SmartZhuyin.Bopomofo" = "SmartZhuyin";
+"org.smartzhuyin.inputmethod.SmartZhuyin.PlainBopomofo" = "SmartZhuyin (Plain)";

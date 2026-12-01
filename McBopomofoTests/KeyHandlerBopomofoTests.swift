@@ -38,6 +38,7 @@ class KeyHandlerBopomofoTests: XCTestCase {
     var savedSwitchInputSourceUponShiftLetterKeyComboEnabled = false
 
     override func setUpWithError() throws {
+        Preferences.smartChineseEnglishEnabled = false  // SmartZhuyin：原版測試沿用原本行為
         savedKeyboardLayout = Preferences.keyboardLayout
         chineseConversionEnabled = Preferences.chineseConversionEnabled
         savedSwitchInputSourceUponShiftLetterKeyComboEnabled = Preferences.switchInputSourceUponShiftLetterKeyComboEnabled
